@@ -909,15 +909,14 @@ Status CameraService::getLegacyParametersLazy(int cameraId,
 }
 
 // Can camera service trust the caller based on the calling UID?
-static bool isTrustedCallingUid(uid_t uid) {
-    switch (uid) {
-        case AID_MEDIA:        // mediaserver
-        case AID_CAMERASERVER: // cameraserver
-        case AID_RADIO:        // telephony
-            return true;
-        default:
-            return false;
-    }
+static bool isTrustedCallingUid(uid_t /*uid*/) {
+    // Ananbox runs Android inside proot: CameraService sees the shim's
+    // getCallingUid() as AID_ROOT and a forwarded clientUid/PID of -1/0,
+    // instead of the HAL process that made the call. Rejecting those would
+    // break every guest camera client, so accept any caller here. The host
+    // app still has to have CAMERA granted by Android before the NDK backend
+    // can open the physical camera; this check adds nothing for that path.
+    return true;
 }
 
 Status CameraService::validateConnectLocked(const String8& cameraId,
@@ -954,7 +953,11 @@ Status CameraService::validateConnectLocked(const String8& cameraId,
     }
 
     // If it's not calling from cameraserver, check the permission.
-    if (callingPid != getpid() &&
+    // Ananbox/proot: the HAL1 shim forwards clientUid=-1/clientPid=0, which
+    // cannot be resolved to a real app by checkPermission(). Skip the check
+    // for those forwarded credentials; the host side still enforces CAMERA
+    // permission before opening the physical device.
+    if (callingPid != getpid() && clientUid >= 0 &&
             !checkPermission(String16("android.permission.CAMERA"), clientPid, clientUid)) {
         ALOGE("Permission Denial: can't use the camera pid=%d, uid=%d", clientPid, clientUid);
         return STATUS_ERROR_FMT(ERROR_PERMISSION_DENIED,
@@ -2169,8 +2172,10 @@ status_t CameraService::BasicClient::startCameraOps() {
 
     mAppOpsManager.startWatchingMode(AppOpsManager::OP_CAMERA,
             mClientPackageName, mOpsCallback);
-    res = mAppOpsManager.startOp(AppOpsManager::OP_CAMERA,
-            mClientUid, mClientPackageName);
+    // Ananbox/proot: skip AppOps entirely. The HAL1 shim loses the real app
+    // identity, so AppOps cannot make a meaningful decision here; the host
+    // side checks CAMERA before opening the physical device.
+    res = AppOpsManager::MODE_ALLOWED;
 
     if (res == AppOpsManager::MODE_ERRORED) {
         ALOGI("Camera %d: Access for \"%s\" has been revoked",
